@@ -730,10 +730,9 @@ namespace icemelt
 		// 否则 main() 根本不会走到这里；因此这个回调恒为 true 是"用户已确认"的直接后果，
 		// 而不是把确认步骤删掉（图形前端那条路仍然弹框）。
 		MeltOptions opt;
-		opt.dryRun         = false;
 		opt.exeDir         = exeDir;
 		opt.winDiskSysPath = exeDir / L"WinDisk_x64.sys";
-		// 这一版不复位：写完并逐字节验证之后交回给操作者，由他自己重启（理由见 RunMelt 第 10 步）。
+		// 写入结束后交回给操作者，由他自己决定何时重启。
 		opt.confirm        = [](const MeltResult &)
 		{
 			return true;
@@ -747,7 +746,7 @@ namespace icemelt
 		Print(
 			L"         System Restore cannot undo it - only a VM snapshot taken beforehand can.");
 		Print(
-			L"No reset is triggered: once the writes verify, reboot the machine yourself with a normal");
+			L"No reset is triggered: once the write completes, reboot the machine yourself with a normal");
 		Print(
 			L"restart - that is what applies the change. The log stays on screen until you do.");
 		const MeltResult result = RunMelt(
@@ -763,12 +762,10 @@ namespace icemelt
 		}
 		if (!result.ok)
 		{
-			// ok=true 只有两种来路：dryRun 预演跑完，或落盘路径写完且逐字节验证通过。
-			// 所以"走到这里且 ok=false"就是中途失败（日志里已有原因）。
+			// ok=false 表示流程中途失败，详情见日志。
 			Print(
 				result.wroteDisk
-					? L"FAILED: the raw disk was already written - state may be inconsistent, "
-					L"reboot now or restore from backup"
+					? L"FAILED: the raw disk may have been partially written; state may be inconsistent"
 					: L"FAILED: nothing was written to the raw disk");
 			return 1;
 		}
@@ -776,48 +773,6 @@ namespace icemelt
 		return 0;
 	}
 
-	int MeltDryRun(const std::filesystem::path &exeDir)
-	{
-		MeltOptions opt;
-		opt.dryRun         = true;
-		opt.exeDir         = exeDir;
-		opt.winDiskSysPath = exeDir / L"WinDisk_x64.sys";
-
-		MeltResult result = DryRun(opt, nullptr);
-		for (const auto &line: result.log) Print(line);
-		Print(L"--- planned actions (no raw disk write happened) ---");
-		for (const auto &item: result.pending) Print(L"  " + item);
-		Print(result.ok ? L"PASS" : L"FAIL");
-		return result.ok ? 0 : 1;
-	}
-
-	int PreflightScan(const std::filesystem::path &exeDir)
-	{
-		// --preflight: melt 的自动位置扫描入口。参数形状与 --melt 相同：不做注册表
-		// 编辑/hive 写回，不触发复位；唯一共享的粘合是：
-		//   A) 驱动装载（可能 kdu -dse 0）
-		//   B) 打开 handle: 设备做 raw I/O。
-		// 输出与 melt 相同的行级日志，方便与 melt 同一番话术。
-		MeltOptions opt;
-		opt.dryRun         = false;
-		opt.exeDir         = exeDir;
-		opt.winDiskSysPath = exeDir / L"WinDisk_x64.sys";
-
-		Print(L"IceMelt preflight scan (non-interactive)");
-		Print(
-			L"WARNING: this does raw disk I/O to the same system volume a melt would use;");
-		Print(
-			L"         it does NOT write SYSTEM/RegBack or reset, but it does load an unsigned");
-		Print(L"         driver. Only meaningful on a VM with a snapshot.");
-		const MeltResult result = RunPreflightScan(
-			opt,
-			[](const std::wstring &line)
-			{
-				Print(line);
-			});
-		Print(result.ok ? L"PREFLIGHT PASS" : L"PREFLIGHT FAIL (see scan lines above)");
-		return result.ok ? 0 : 1;
-	}
 	// ---------------------------------------------------------------- FAT 自检
 	//
 	// 这一项存在的理由：ESP 上要写的是 FAT，而写路径是"裸扇区"（没有文件系统替我们兜底）。

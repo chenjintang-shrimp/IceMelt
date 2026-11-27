@@ -7,8 +7,6 @@
 // 用法：
 //   icemelt --help          本说明
 //   icemelt --dump          自检报告：环境 + 构建期资产 + 名单的实测存在状态（只读，不碰盘）
-//   icemelt --dry-run       只读预演整条链路：预检 + 只读注册表探测 + 导出/校验 hive
-//   icemelt --preflight     melt 前的根因扫描（logstate 守卫 + 目录层级探针 + 拆解报告）
 //   icemelt --deploy-esp --yes-i-know
 //                           挂出 ESP 并铺入 pre-boot melt 链（Shell/ntfs-3g/startup.nsh/补丁 hive），
 //                           走普通文件路径，不装驱动不碰裸盘
@@ -55,7 +53,7 @@ namespace
 	};
 
 	// 所有 CLI 输出都从这里走：着色规则（出错醒目红色、[!] 琥珀、其余白色）与
-	// --preflight/--selftest-* 是同一套，判定在 util.cpp::CliPaint 里。
+	// --selftest-* 是同一套，判定在 util.cpp::CliPaint 里。
 	void Print(const std::wstring &line)
 	{
 		std::cout << icemelt::Narrow(icemelt::CliPaint(line)) << "\n";
@@ -267,7 +265,7 @@ namespace
 								"Driver signature enforcement",
 								true,
 								"blocking: the load was rejected with 577 (ERROR_INVALID_IMAGE_HASH); "
-								"Melt runs 'kdu -dse 0' and retries the load",
+								"Melt runs 'kdu -dse 0' before loading the driver",
 								""
 							});
 					}
@@ -460,9 +458,6 @@ namespace
 		std::cout <<
 				"IceMelt - command line front end (the graphical front end is icemelt-gui)\n"
 				"  icemelt --dump           self-check report, then exit (no TTY needed)\n"
-				"  icemelt --dry-run        rehearse the whole chain without writing the disk\n"
-				"  icemelt --preflight      one-shot root-cause scan: logstate + directory\n"
-				"                           tier probing + DiagnoseWritePath breakdown, then stop\n"
 				"  icemelt --deploy-esp --yes-i-know\n"
 				"                           mount the ESP (mountvol), stage shellx64.efi as\n"
 				"                           bootmgfw.efi + startup.nsh + ntfs-3g.efi + patched\n"
@@ -474,7 +469,7 @@ namespace
 				"  icemelt --melt --yes-i-know\n"
 				"                           non-interactive apply: strip filters, write the hive\n"
 				"                           (and its RegBack copy), then reboot the machine by hand\n"
-				"                           once it reports the writes verified (no auto reset)\n"
+				"                           once the write operation completes (no auto reset)\n"
 				"  icemelt --selftest-hive  verify regf base block offsets and checksum algorithm\n"
 				"  icemelt --selftest-registry\n"
 				"                           exercise the filter-stripping write path on a scratch key\n"
@@ -502,7 +497,6 @@ int main(int argc, char **argv)
 {
 	::SetConsoleOutputCP(CP_UTF8);
 
-	bool dryRun           = false;
 	bool selftestHive     = false;
 	bool selftestRegistry = false;
 	bool selftestRaw      = false;
@@ -512,7 +506,6 @@ int main(int argc, char **argv)
 	bool dump             = false;
 	bool help             = false;
 	bool melt             = false;
-	bool preflight        = false;
 	bool deployEsp        = false;
 	bool deployUsb        = false;
 	std::wstring driveArg; // --drive=E: (USB 载体显式指定时用)
@@ -526,9 +519,7 @@ int main(int argc, char **argv)
 	{
 		const std::string_view arg(argv[i]);
 		if (arg == "--dump") dump = true;
-		else if (arg == "--dry-run") dryRun = true;
 		else if (arg == "--melt") melt = true;
-		else if (arg == "--preflight") preflight = true;
 		else if (arg == "--deploy-esp") deployEsp = true;
 		else if (arg == "--deploy-usb") deployUsb = true;
 		else if (arg == "--raw") deployRaw = true;
@@ -593,13 +584,12 @@ int main(int argc, char **argv)
 					"--melt writes the SYSTEM hive to the raw disk (and its RegBack copy).\n"
 					"There is no rollback on this machine (System Restore cannot undo it);\n"
 					"only a VM snapshot can. Nothing is reset automatically: the machine is\n"
-					"rebooted by you once the writes verify.\n"
+					"rebooted by you once the write operation completes.\n"
 					"Re-run with --melt --yes-i-know if that is what you want.\n";
 			return 2;
 		}
 		return icemelt::MeltApply(exeDir);
 	}
-	if (preflight) return icemelt::PreflightScan(exeDir);
 	if (deployEsp)
 	{
 		// 只走普通文件路径（mountvol + CopyFileW），不装驱动、不碰裸盘；
@@ -753,7 +743,6 @@ int main(int argc, char **argv)
 		Print(icemelt::CliPaint(L"    " + note));
 		return 0;
 	}
-	if (dryRun) return icemelt::MeltDryRun(exeDir.empty() ? root : exeDir);
 	if (dump) return DumpMode(root);
 
 	// 只给了修饰选项（如 --yes-i-know）而没有动作：同样按缺命令处理。

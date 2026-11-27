@@ -4,8 +4,7 @@
 //   * 与 TUI（src/main.cpp）共用同一条 pipeline（melt/unfreeze.h），不包壳子进程；
 //   * 日志经 MeltLogger 回调流入环形缓冲（worker 线程 push、UI 线程 drain）；
 //   * 落盘确认经 MeltOptions::confirm 回调挂到 ImGui 模态框（condvar 等回答）；
-//   * 三个动作与 CLI 一一对应：预检扫描 = --preflight、只读预演 = --dry-run、
-//     执行 MELT = --melt --yes-i-know（键入 MELT 就是那张 --yes-i-know）。
+// 动作与 CLI 对应：执行 MELT = --melt --yes-i-know（键入 MELT 就是那张 --yes-i-know）。
 //
 // 平台约束：Windows 7 SP1 → Windows 11。后端选 D3D9：Vista 起随系统提供，
 // 无可再发行组件。本文件里禁止 std::filesystem 的"打开句柄"系调用 —— MSVC/clang-cl
@@ -13,7 +12,7 @@
 // util.h 的 PathIs* / RemoveFile。
 //
 // 安全边界：GUI 启动本身只做只读探测（注册表名单 + 资产清点），不装载驱动、不碰盘；
-// 驱动装载、裸盘写入只发生在用户显式点击之后。非提权时三个动作按钮全部禁用。
+// 驱动装载、裸盘写入只发生在用户显式点击之后。非提权时操作按钮禁用。
 
 #include <windows.h>
 #include <d3d9.h>
@@ -52,16 +51,12 @@ namespace
 
 	// ---- 任务模型 ---------------------------------------------------------------
 
-	enum class JobKind { None, Preflight, DryRun, Melt };
+	enum class JobKind { None, Melt };
 
 	const char *JobName(JobKind kind)
 	{
 		switch (kind)
 		{
-			case JobKind::Preflight:
-				return "预检扫描";
-			case JobKind::DryRun:
-				return "只读预演";
 			case JobKind::Melt:
 				return "执行 MELT";
 			default:
@@ -430,7 +425,7 @@ namespace
 		icemelt::MeltOptions opt;
 		opt.exeDir         = std::move(exeDir);
 		opt.winDiskSysPath = opt.exeDir / L"WinDisk_x64.sys";
-		opt.dryRun         = (kind == JobKind::DryRun);
+
 
 		const icemelt::MeltLogger logger = [&sh](const std::wstring &w)
 		{
@@ -465,15 +460,7 @@ namespace
 			};
 		}
 
-		icemelt::MeltResult result;
-		if (kind == JobKind::Preflight)
-		{
-			result = icemelt::RunPreflightScan(opt, logger);
-		}
-		else
-		{
-			result = icemelt::RunMelt(opt, logger);
-		}
+		icemelt::MeltResult result = icemelt::RunMelt(opt, logger);
 
 		std::lock_guard<std::mutex> guard(sh.mu);
 		sh.result = std::move(result);
@@ -1024,36 +1011,10 @@ namespace
 			RenderSectionHeader("操作控制", "解冻管线与任务分发");
 
 			const bool canAct = app.elevated && !app.running;
-			const float actionBtnH = 36.0f * app.dpiScale; // 干练现代的标准操作按钮高度
 
 			ImGui::BeginDisabled(!canAct);
 
-			// 常规动作：预检扫描 与 只读预演 并排
-			const float halfW = (ImGui::GetContentRegionAvail().x - ImGui::GetStyle().ItemSpacing.x) * 0.5f;
 
-			if (ImGui::Button("预检扫描 (--preflight)", ImVec2(halfW, actionBtnH)))
-			{
-				StartJob(app, JobKind::Preflight);
-			}
-			if (ImGui::IsItemHovered())
-			{
-				ImGui::SetTooltip("装载驱动并运行四层探针读写校验（请务必在已创建快照的虚拟机中测试）");
-			}
-
-			ImGui::SameLine();
-
-			if (ImGui::Button("只读预演 (--dry-run)", ImVec2(halfW, actionBtnH)))
-			{
-				StartJob(app, JobKind::DryRun);
-			}
-			if (ImGui::IsItemHovered())
-			{
-				ImGui::SetTooltip("执行全链路预演逻辑，不产生任何裸盘写入");
-			}
-
-			ImGui::Spacing();
-
-			// 危险操作：MELT
 			const bool isMeltActive = canAct;
 			if (isMeltActive)
 			{
@@ -1075,7 +1036,7 @@ namespace
 			}
 			if (ImGui::IsItemHovered())
 			{
-				ImGui::SetTooltip("写回离线 SYSTEM Hive 并置 dirty 标记，触发系统自修复解冻流程");
+				ImGui::SetTooltip("将处理后的 SYSTEM Hive 写入目标磁盘；写入后需手动重启");
 			}
 
 			ImGui::EndDisabled();

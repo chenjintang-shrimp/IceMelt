@@ -270,8 +270,8 @@ target("icemelt")
     -- always_added：配置阶段这个文件还没生成，靠它才能进文件列表。
     add_files("$(builddir)/version-cli.rc", {always_added = true})
 
-    -- 双击即用的两个入口，随 CLI 包分发（内容见仓库根的 preflight.bat / melt.bat）
-    add_installfiles("preflight.bat", "melt.bat")
+    -- 双击即用的 MELT 入口随 CLI 包分发
+    add_installfiles("melt.bat")
 
     -- --deploy-esp 的输入资产（Shell / ntfs-3g / startup.nsh）；payload hive 由
     -- --deploy-esp 现场从本机导出并离线摘净，不作为文件随包分发。
@@ -362,7 +362,7 @@ target("icemelt-gui")
 -- ============================================================================
 -- 发布包：xmake pack -f zip -o dist
 --
---   IceMelt-v<版本>-cli.zip        命令行前端：icemelt.exe + preflight.bat / melt.bat
+--   IceMelt-v<版本>-cli.zip        命令行前端：icemelt.exe + melt.bat
 --   IceMelt-GUI-v<版本>-gui.zip    图形前端：icemelt-gui.exe
 --
 -- 两个包都自带一份完整的运行期资产（驱动 / kdu / 名单 / ntfs-3g 工具）—— 内容取自

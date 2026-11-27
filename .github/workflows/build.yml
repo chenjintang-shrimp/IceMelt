@@ -220,7 +220,7 @@ jobs:
                        'tools/ntfscp.exe', 'tools/ntfsfix.exe', 'tools/ntfs-3g-cli.exe', 'tools/mkntfs.exe',
                        'gunpowder/shellx64.efi', 'gunpowder/ntfs-3g.efi', 'gunpowder/startup.nsh')
           $expected = @{
-            "IceMelt-v$want-cli.zip"        = @('icemelt.exe', 'preflight.bat', 'melt.bat') + $runtime
+            "IceMelt-v$want-cli.zip"        = @('icemelt.exe', 'melt.bat') + $runtime
             "IceMelt-GUI-v$want-gui.zip"    = @('icemelt-gui.exe') + $runtime
           }
           Add-Type -AssemblyName System.IO.Compression.FileSystem
