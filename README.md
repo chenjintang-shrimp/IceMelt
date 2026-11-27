@@ -3,9 +3,8 @@
 <p align="center">用 KDU 与 WinDisk 破防各类冰点 / 还原软件</p>
 
 **WinDisk** 是内核驱动，直接构造 SCSI 请求下发到磁盘
-miniport，绕过文件系统，也绕过还原软件挂在上层的过滤驱动。 **KDU** 关掉驱动签名强制，让没有签名的
-WinDisk 能加载 —— 只在装载真的被 577 拒绝时才用得上
-（判据见下：装载返回码，不是任何查询接口的读数）。
+miniport，绕过文件系统，也绕过还原软件挂在上层的过滤驱动。**KDU** 用于关闭驱动签名强制；
+MELT 会先运行 KDU，再装载 WinDisk。
 
 两者配合，在 NTFS 层面摘掉还原软件的注册表痕迹、换掉 SYSTEM
 hive，然后交回给你重启。不替换任何驱动文件。
@@ -14,31 +13,21 @@ hive，然后交回给你重启。不替换任何驱动文件。
 
 ```
 1 预检     提权 / WinDisk 驱动就位
-2-3 载驱动  装载 WinDisk（被 577 拒绝 = 签名强制还在拦 → kdu -dse 0 → 重新装载）
-            → 定位系统卷所在磁盘
+2-3 载驱动  先运行 kdu -dse 0，再装载 WinDisk → 定位系统卷所在磁盘
 4 名单      读 targets.txt（缺省用编译内置副本）
-5 摘注册项  三个设备类的 Upper/LowerFilters（只删命中项）+ **先停服务再删**目标服务键
-            （只删注册表键停不下已加载的驱动；停不下来不算失败，见下）
+5 摘注册项  三个设备类的 Upper/LowerFilters（只删命中项）+ 删除目标服务键；不停止服务
 6 导出 hive RegSaveKeyEx(HKLM\SYSTEM) → 置干净 + 修校验和 → 结构校验
-            → 从**导出的副本**里离线摘掉装载用的临时服务键（不改活动注册表：那一侧归
-              SCM 管，动了会让注册表与 SCM 脱节 —— 实测会以 ChangeServiceConfigW failed: 2 炸掉）
-7 确认      列出将执行的动作（此时尚未发生任何裸盘写入）
-8 写回      **写回前守卫**（用 ntfs-3g 的**只读直接挂载**读目标，确认它是 regf hive，否则一个字节
-            都不写就中止）→ ntfsfix（非 0 退出**不中止**，见下）
-            → **回滚点**（先把当前 SYSTEM 整份读下来）→ **预演**（把同一份字节写到同目录的
-              临时名字并读回校验，**不碰 SYSTEM**）→ ntfscp 经 handle: 把 hive 写回
-              \Windows\System32\config\SYSTEM → **经 ntfs-3g 读回校验**（必须与导出的
-              逐字节一致，且 base block 干净、校验和有效）
-            → 任何一步失败：**回滚 + 不复位 + 退出**（见下）
-8b 备份同步  同一份 hive 也写进 config\RegBack\SYSTEM（若存在），让主/备代数一致
-9 日志       只读检查 SYSTEM.LOG / .LOG1 / .LOG2，**不改动**（见下：清零不改变任何结果）
-10 收尾      置系统卷的 dirty 标记（autochk 下次启动即检查它，同 chkdsk /f）
-            → 卸载驱动，把重启交回给你：**不自动复位**（普通重启同样生效，见下）
+            → 从导出的副本里离线摘掉装载用的临时服务键
+7 确认      列出将执行的动作，用户确认后继续
+8 写回      检查 NTFS $LogFile 状态 → ntfscp 经 handle: 把 hive 写回
+            \Windows\System32\config\SYSTEM；
+            写入一次，不读回、不重试
+8b 备份同步 同一份 hive 也写进 config\RegBack\SYSTEM（若存在），不读回
+9 收尾      卸载驱动，把重启交回给你：不自动复位
 ```
 
-第 5 步之后若因故中止（hive 导出/校验失败、确认被拒），日志会明确点出： **活动注册表已经
-被改过了**。那些改动在内存里，Windows 会在几秒内懒写回磁盘 —— 下次正常重启时过滤器驱动
-已经不会加载，只是 SYSTEM hive 没有被重写。这是半成品状态，不是"什么都没发生"。
+第 5 步之后若因故中止（hive 导出或校验失败、确认被拒），活动注册表可能已经被修改。
+这些改动仍可能被 Windows 写回；中止不代表系统未发生变化，也不能保证重启后的结果。
 
 ## 构建
 
@@ -160,8 +149,6 @@ release 草稿。
 | `icemelt`                     | 命令行入口（无子命令时打印用法）；交互/点按式操作走 `icemelt-gui`                    |
 | `icemelt-gui`                 | 图形前端（Dear ImGui · Win32 + D3D9）：同一套 pipeline，点按式操作，Win7 SP1 → Win11 |
 | `icemelt --dump`              | 自检报告：环境 + 构建期资产 + 名单的实测存在状态，只读，可用于 CI                    |
-| `icemelt --dry-run`           | 只读预演整条链路                                                                     |
-| `icemelt --preflight`         | melt 前的一次性根因扫描（logstate 守卫 + 目录层级探针），**只在带快照的 VM 里跑**    |
 | `icemelt --deploy-esp --yes-i-know` | 把 pre-boot melt 链铺进 ESP（mountvol → 拷贝 → 卸载，走普通文件路径）          |
 | `icemelt --deploy-usb [--drive=E:] --yes-i-know` | 同一套链铺到 U 盘（可移动 FAT 卷），不碰内部引导，重启时从固件菜单选 U 盘 |
 | `icemelt --deploy-esp --raw --yes-i-know` | ESP 链改走**物理盘扇区**（`\\.\PhysicalDriveN`）：不用 mountvol、不装驱动 |
@@ -272,14 +259,8 @@ release 草稿。
 
 ### 图形前端（icemelt-gui）
 
-`icemelt-gui.exe` 与 `icemelt.exe` 共用同一条 pipeline（不包壳子进程），三个按钮与
-CLI 一一对应：
-
-| 按钮      | 等价命令              | 说明                                                      |
-|-----------|-----------------------|-----------------------------------------------------------|
-| 预检扫描  | `--preflight`         | 装驱动 + 四层探针写/读回/校验（**只在带快照的 VM 里跑**） |
-| 只读预演  | `--dry-run`           | 全链路预演，不写裸盘                                      |
-| 执行 MELT | `--melt --yes-i-know` | 破坏性；落盘前弹出确认框，键入 `MELT` 才能继续            |
+`icemelt-gui.exe` 与 `icemelt.exe` 共用同一条 pipeline（不包壳子进程）。
+「执行 MELT」对应 `--melt --yes-i-know`；操作具有破坏性，落盘前弹出确认框，键入 `MELT` 才能继续。
 
 细节：
 
@@ -294,7 +275,7 @@ CLI 一一对应：
   都没有才用编译内置名单）；运行中文件一改（大小或修改时间变化，0.5s 轮询）就自动重读并
   重新探测，也可以点"重新加载名单"手动刷新。改名单不需要重启程序。
 * 启动本身只做只读探测（注册表名单 + 资产清点），不装驱动、不碰盘；驱动装载与裸盘写入
-  只发生在按钮点击之后。非提权时三个按钮全部禁用。任务运行期间窗口拒绝关闭。
+  只发生在按钮点击之后。非提权时操作按钮禁用。任务运行期间窗口拒绝关闭。
 * release 构建嵌入 `requireAdministrator`（双击即 UAC）；debug 构建嵌入
   `asInvoker`，
   供宿主开发机做渲染冒烟——界面对非提权本来就做了降级，不是绕过安全检查的后门。
@@ -312,203 +293,26 @@ CLI 输出按行首标记分层：`[x]` / `FAIL` / `FAILED:` → **加粗亮红*
 * **重定向到文件/管道时不着色** —— 否则日志里全是转义序列。
 * **只在能解析 ANSI 的终端上着色**，判定分两条路：
 
-### 关于 --preflight 等探测选项
 
-由于某些 SCM 的神秘
-bug，在进行需要加载我们的驱动的探测环节中，在加载驱动然后卸载并清除服务键这一流程会导致SCM内部状态似乎和注册表不太一致，然后这样就会导致同一会话中第二次加载的时候报“找不到驱动文件”，解决办法：重启。
+### 写入 SYSTEM 的风险
 
-### 写回前的一致性地基检查（重要）
+MELT 直接向目标路径写入导出的 hive，不再做目标内容守卫、写前预演、写后读回或重试。
+`ntfscp` 报告写入成功并不能证明磁盘内容正确；写入可能损坏系统或导致无法启动。
+主 hive 和存在的 RegBack 副本都会被覆盖，操作前请自行准备外部备份或虚拟机快照。
 
-写回的物理位置来自 ntfscp，而 ntfscp 是按 **ntfs-3g 的视图**解析路径的。卷被还原类软件接管时，
-**运行中文件系统的视图**与 ntfs-3g 读到的 **基线**布局未必一致 —— 那种情况下我们会把
-12 MB 的
-SYSTEM hive 写到基线里属于 **别的文件**
-的簇上。这不但毁掉那个文件，还会把症状从"缺文件"变成
-随机的启动失败，比前者难查得多。
+写入前仍会检查 NTFS `$LogFile` 状态；如果状态表明 Windows 持有缓存元数据，
+例如快速启动留下的状态，程序会中止并提示完全关机后重试。
 
-所以写回前多了一道守卫： **用 ntfs-3g 自己把目标开头 4096 字节抄出来，确认它以
-ASCII `regf`
-开头**（SYSTEM hive 及其日志都以此开头）。不匹配就 **一个字节都不写**，直接中止 ——
-此时还没过
-不可回退点，能干净收场。日志检查前有同一道守卫。
-
-为什么要绕这么一圈（`ntfs-3g-cli ... readhead` / `stat:<path>`）而不是直接用普通
-API 读：
-
-* **活动 SYSTEM hive 被内核独占持有**，按 Win32 路径 `CreateFileW` 会返回
-  `ERROR_SHARING_VIOLATION(32)`（实测）。所以根本打不开它。
-* 更根本的是： **要校验的就是 ntfs-3g 的视图** —— ntfscp 按它写盘，运行中文件系统的视图反而是
-  不可信的那一方。
-
-**探针用直接挂载，不用 FUSE 层**（`ntfs_mount()`，与 `ntfsfix` / `ntfscp` 同一条路），
-而且 **只读挂载**（`NTFS_MNT_RDONLY`）：只读不会重放日志、不会清 dirty 标记，
-**一个字节都不写**。
-这一点很要紧 —— 之前的实现走 `ntfs_open()`（FUSE 层），它会附加 `EXCLUSIVE` /
-`IGNORE_HIBERFILE`、读 `$Bitmap` 与 `$MFT` 位图、甚至处理 `hiberfil.sys`，
-**挂载本身就可能改卷**，
-对"写之前先确认目标是什么"的探针来说是自相矛盾的。顺带也修掉了两个 bug：路径必须先过
-`\`→`/` 转换（`ntfs_pathname_to_inode` 只认 `/`），以及"读不到"曾经被误诊成"内容不是
-hive"。
-
-**守卫排在 `ntfsfix` 之前**：ntfsfix 会经同一个 `handle:` 写这个卷（置 dirty 标记、修
-`$MFTMirr`、清 `$LogFile`），而探针要读的是"我们动手之前"的现场。
-
-读不到时守卫会 **逐层探路径**（`/`、`/Windows`、`/Users`、…、目标），定位是哪一层断的。
-
-名字查不到时还会 **列出父目录的内容**（`list:<path>`），用于区分到底是没找到这个文件还是它根本没存在。
-
-### 名字的大小写： **libntfs-3g 默认区分大小写**（危险）
-
-先看源码事实（`libntfs-3g/volume.c:531`）：
-
-```c
-	/* Default with no locase table and case sensitive file names */
-	vol->locase = (ntfschar*)NULL;
-	NVolSetCaseSensitive(vol);      /* ← 默认区分大小写 */
-```
-
-唯一解除它的是 `ntfs_set_ignore_case()`，而 **全项目只有 `src/lowntfs-3g.c:4347`
-（FUSE 低层
-驱动）会调用它**。于是：
-
-| 组件                                             | 查找是否区分大小写                           |
-|--------------------------------------------------|----------------------------------------------|
-| `ntfsfix` / `ntfscp` / `ntfs-3g-cli`（直接挂载） | **区分** —— 与 Windows（大小写不敏感）不一致 |
-| `lowntfs-3g`（FUSE，带 ignore_case）             | 不区分                                       |
-
-**这个不一致是要命的**，因为 `ntfscp` 在目标查不到时会走：
-
-```c
-	out = ntfs_pathname_to_inode(vol, NULL, unix_name);
-	if (!out) {
-		/* Copy the file if the dest_file's parent dir can be opened. */
-		...
-		ni = ntfs_new_file(dir_ni, filename);   /* ← 新建一个文件 */
-	}
-```
-
-所以卷上真实名字是 `system`、而我们传 `SYSTEM` 时，`ntfscp` 会在同一目录里
-**造出一个只有
-大小写不同的重名文件**，真正的 hive 一个字节都没改， **而且它报成功**。NTFS
-按设计不允许这种
-状态，因此后果不止"没改到"：目录命名空间被写坏，后续 `chkdsk` / 启动修复会介入，
-`winload`
-也再找不到它要的 hive —— 这正是"写完重启进不去 / 反复自动修复"的一条完整链路。
-
-**所以做了三件事：**
-
-1. 我们自己的直接挂载（只读探针与 `setdirty`）一律先 `ntfs_set_ignore_case(vol)`
-   ，行为向
-   Windows 看齐；失败时不静默，会记一条错误。
-2. 第 8 步先做一次 **`resolve:<path>`**（大小写不敏感回退），拿到
-   **卷上的真实名字**，守卫、 **`ntfscp` 的目标**、读回校验都用它 —— 这样即使
-   `ntfscp` 本身仍区分大小写，传进去的名字也是
-   精确匹配的，不会触发 `ntfs_new_file`。
-3. `resolve:` 会统计 **有几个大小写不敏感匹配**； **多于一个就直接拒绝写入**：
-
-```
-[x] pre-write guard (hive name): the directory holds more than one file whose name differs only by
-    case (the volume's real name resolves to \Windows\System32\config\system). NTFS does not allow
-    that by design, so this volume has already been corrupted -- most likely by an earlier write that
-    created a second file instead of overwriting the existing one. Refusing to write anything into it.
-```
-
-名字与预期不一致时会明确报出来：
-
-```
-[!] the hive's name on this volume is \Windows\System32\config\system, not
-    \Windows\System32\config\SYSTEM (ntfs-3g's exact lookup fails; using the real name for both
-    the guard and the write)
-```
-
-顺带一提，`--selftest-raw` **证明不了这一条**
-：它只证明"区段可写、写进去能读回"，用的是它自建
-的文件。守卫问的是另一个问题 —— *这个路径在基线磁盘上究竟装着什么*。
-
-写 + 校验最多两轮：`ntfscp` 报 Done、长度也对，读回来的字节却不一致时（实测出现过），会
-**重写一次再校验**（内容相同、幂等，所以重试无害），而不是把一个只写了一半的 hive
-留在启动
-路径上。
-
-读回不符时会给出 **差异统计**
-，因为"丢一个字节"、"整片区域是零"、"整段是旧内容"是完全不同的成因：
-
-```
-[!] the hive ntfs-3g reads back differs from the export: <N> differing byte(s) out of <M>;
-    first at <off> (disk 0xNN, file 0xNN), last at <off>; <K> of them are 0x00 on disk;
-    disk length <A> vs export <B>
-```
-
-并且 **再读一次**做对照，用来区分两种根本不同的情况：
-
-| 两次读回 | 结论                                              |
-|----------|---------------------------------------------------|
-| **一致** | 卷是稳定的 → 差异是"写没写全"（工具/驱动/连接层） |
-| **不同** | 有东西正在改这个卷                                |
-
-```
-[!] the volume is stable between two consecutive read-backs, so the difference is a write that
-    did not land in full (the tool reported success but the bytes are not on disk)
-[!] the volume is CHANGING between reads: <N> byte(s) differ ... -- something is rewriting this
-    volume while we work
-```
-
-卷稳定时 **再往下挖一层**：写路径本身行不行？ **同一份导出、同样大小、同一个目录**
-，只改目标名字，
-写两遍做对照：
-
-| 组 | 目标                                                                             | 目的                                    |
-|----|----------------------------------------------------------------------------------|-----------------------------------------|
-| 1  | 4 MiB 图案 → 卷根**新文件**                                                      | 最小往返检查                            |
-| 2  | **同样的 11.6 MiB 导出** → `config\icemelt-probe.hive`（**新名字，内核没持有**） | 把"大小/耗时"与"内核正持有那个文件"分开 |
-
-判读：
-
-| 结果                | 结论                                                                                                                                           |
-|---------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
-| 第 2 组**干净往返** | 大小/耗时不是原因；**内核正持有那个文件**才是 —— 它的缓存元数据/数据页被写回，盖掉我们的裸写。**在运行中的系统上原地重写活 hive 这条路走不通** |
-| 第 2 组**也脏**     | 与"那个特定文件"无关；是大小/耗时或写本身                                                                                                      |
-
-试完两个探针文件都会 **删掉**（`rm:`，我们自己建的）。
-
-（更早那版用"按运行中文件系统的区段经驱动读回来比" —— **那个设计不成立**：
-`readhead` 读的是同一份
-磁盘 `$MFT` 给出的同一批簇，比出来必然一致。而且它用 Win32 路径取区段，对活动 hive
-直接
-`ERROR_SHARING_VIOLATION(32)` 失败 —— 同一个坑踩了第二次。）
-
-守则会放行 **0 字节的目标**：0 字节不是"未知内容"，是"什么都没有"，覆盖它不会毁掉任何东西，
-反而是修复 —— 实测这台机器的 `config\RegBack\SYSTEM` 就是 0 字节，把有效 hive
-放回那个位置
-正是我们想要的。顺带一提，守卫报的 base block 里的 `file size` / `rootCellValid`
-现在取自
-readhead 报告的 **真实文件长度** —— 只读前 4096 字节时文件长度未知，
-`rootCellValid` 会给出
-`no` 这种 **误导性**结论（踩过一次）。
+`ntfscp` 的直接挂载路径查找区分大小写：如果卷上的目标名与传入名称不一致，可能创建
+新文件而不是覆盖原文件。请在操作前确认目标卷和路径正确。
 
 ### 不自动复位：写完自己重启
 
-`--melt --yes-i-know` 与图形前端的 Melt 写完、逐字节校验、置好 dirty 标记之后就
-**结束**了 ——
-不 bugcheck、没有任何自动复位路径，只打印结论并提示你重启：
+`--melt --yes-i-know` 与图形前端的 Melt 完成写入流程后结束，不会自动复位；
+需要由用户自行决定何时重启。写入完成的提示不代表已读回确认磁盘内容。
 
-```
-[+] all writes are complete and verified
-[!] handing the reboot back to you: nothing is reset automatically. Restart the machine yourself when you are ready -- a normal reboot applies this change.
-```
-
-理由有两个，都指向同一件事：
-
-* 改动是在 **基线**（裸盘）上的，按一次 **普通重启**就能生效 —— 不需要用 bugcheck
-  去"抢在注册表
-  懒写回之前复位"（那个理由在冻结的机器上不成立，见下节）；
-* bugcheck 会在你读完日志、用别的工具核对现场之前把机器打下去。
-
-早期版本在 CLI 模式下读一次回车就 `KeBugCheckEx()`，交互模式更是写完就自动打下去。整条
-bugcheck 路径 **已经移除**：驱动侧的 `CTL_REBOOT_SYSTEM`（`KeBugCheckEx`）与用户态的
-`RebootNow`、以及那段"按回车触发蓝屏"的提示全部删掉了 —— 任何入口都不会复位这台机器。毕竟考虑到
-Windows 已经不再可能写入我们的磁盘（被重定向了）这么暴力的做法已经没有必要了（这里关于
-KeBugCheckEx 有一个彩蛋，各位可以去 git 历史里面找找）
+基线写入和运行中的文件系统视图可能不同；普通重启后的结果取决于实际磁盘内容及系统状态，
+不能仅凭程序完成写入就判断。早期版本的自动 bugcheck 路径已经移除。
 
 ### 不进内核也能查：用设备名直接读（不需要驱动）
 
@@ -527,39 +331,7 @@ ntfs-3g-cli.exe "\\.\C:" readhead /Windows/System32/config/system D:\head.bin 40
 这几条 **全是只读的**（`NTFS_MNT_RDONLY`，不重放日志、不清 dirty 标记、一个字节都不写），所以可以在
 **起不来的机器**上用 WinRE 的命令行跑，直接看清卷上到底有什么、真实名字是什么。
 
-### 先停服务，再删服务键
 
-**只删除注册表键并不会停止已经加载的驱动。** 所以对每个命中的目标服务，第 5 步会：
-
-1. **先停**（`ControlService(SERVICE_CONTROL_STOP)`，最多等 2 秒确认真的到
-   `SERVICE_STOPPED`）；
-2. 再删注册表键。
-
-**停不下来不算失败**，这是刻意的：内核过滤器驱动大多没有卸载例程，`ControlService`
-会直接返回
-`1061`（`ERROR_SERVICE_CANNOT_ACCEPT_CTRL`）。那不影响最终效果 —— 键删掉之后重启就不再加载
-——但 **必须如实报出来**，因为"现在它还在跑"意味着 **到重启前保护依然生效**：
-
-```
-[+] stopped service: DFServ (stopped)
-[!] service NOT stopped: DeepFrz (still running (ControlService(SERVICE_CONTROL_STOP) failed: 1061,
-    the service does not accept control commands)) -- it stays active until the next reboot
-```
-
-注册表键 **不存在时也会问一次 SCM**：SCM 的内存记录可以比注册表键活得更久（键被删了、服务还在跑），只看注册表就会漏掉一个
-**正在生效**的过滤器：
-
-```
-[!] service NOT stopped: DeepFrz (still running ...; its registry key is already gone, so nothing
-    points at this driver any more -- expect it to disappear after the reboot)
-```
-
-`--dry-run` 里这一步是 **只查询不控制**（`QueryServiceRunning`，只有
-`SERVICE_QUERY_STATUS`），毕竟，预演绝不能真的去 `ControlService`，那就不叫只读预演了：
-
-```
-[!] would stop and delete service key: HKLM\SYSTEM\CurrentControlSet\Services\DeepFrz [RUNNING (state 4)]
-```
 
 ## 拦截模型的实证：sector 层只影子引导区，"还原"发生在卷/文件层
 
@@ -581,35 +353,12 @@ hive 写入多余，已经整体删除（留档于 git 历史）。
 影子覆盖的区域，写它会被内存影子吞掉（会话内读回自洽、重启蒸发）。本工具不碰它们（也正因如此，那些"必须改
 MBR才能杀冰点"的传说与本工具无关）。
 
-## 原理：为什么"写坏也炸不了机"
+## 写入与重启
 
-**我们要的是 patch hive 里的 filter 清单 → 写到裸磁盘 → 重启后 Windows
-不再加载那些过滤驱动。 **改动是给**下一次启动**用的，不需要在当前会话里生效。
-
-关键推论 —— **我们的基线写入不可能被 Windows 覆盖**：Windows
-自己的任何写入都走文件系统 → 卷 → 磁盘栈，而还原软件在 **卷/文件层**把那些写入
-COW 进增量区（见上一节的拦截模型），到不了基线。所以：
-
-* 内核的内存注册表懒写回 → 被重定向 → **盖不到我们写上去的 hive**；
-* 因此 **bugcheck 不是必需的**：它存在的理由（防止内存里的注册表刷回磁盘覆盖我们写的
-  hive）
-  在冻结的机器上不成立。按一次 **普通重启**同样能让改动生效；
-* 也正因如此， **"读回校验没通过"不等于任务失败** —— 它只是证据，不是停止信号。
-
-于是写回这一段的行为是：
-
-| 情形                             | 行为                                                     |
-|----------------------------------|----------------------------------------------------------|
-| 回滚镜像取不到                   | 只告警，**继续**（读路径的问题不该阻止写基线）           |
-| 预演（同字节写到临时名字）没通过 | 只报告，**继续**写真 SYSTEM                              |
-| 写后读回不一致                   | 只报告 + 保留回滚镜像的路径，**不自动回滚、不中止**      |
-| 完成后                           | 打印结论并提示**自行普通重启**（本工具不做任何自动复位） |
-
-**为什么"写回不一致"和"能不能开机"是两件事**：磁盘上留下的是一份读回不一致的
-hive —— 引导器只能去读它；而内核内存里那份注册表仍然是 **可用**的替代品。所以
-**读回不一致时不要 bugcheck**
-（本版已经没有任何自动复位路径）：普通重启是安全的（不会丢内存注册表），而"重启后过滤驱动是否
-还在加载"才是"写到底有没有落上"的真正答案。
+MELT 修改活动注册表并将导出的 SYSTEM hive 写入裸盘，供后续启动使用。
+删除目标服务键不会停止已加载的驱动，它们可能一直运行到重启。
+写入过程没有自动恢复机制，也不做写后读回验证；错误可能留下不可启动的系统。
+程序不会自动复位，请在了解风险后自行决定何时重启。
 
 ## NTFS 相关杂物
 
@@ -637,9 +386,8 @@ runlist: N run(s), M hole run(s), K cluster(s) allocated (cluster=4096)
   ...
 ```
 
-`ntfscp` 在写回失败时 **会自动把它打进日志**（
-`on-disk inode metadata for the target:`），所以下一次
-复现就自带答案，不用再猜。
+需要排查时，可以手动使用 `ntfs-3g-cli` 的 `info:<path>` 命令查看这些信息；
+MELT 不会在写后自动采集它们。
 
 顺带记两个从源码里读到的前提（都在 vendored 的 ntfs-3g 里）：
 
@@ -672,7 +420,7 @@ runlist: N run(s), M hole run(s), K cluster(s) allocated (cluster=4096)
   Windows 内核/还原软件写的值与字段次序都不同）；
 * 头 256 字节十六进制倾倒（布局错位/半新半旧肉眼可辨）。
 
-读回校验失败与大小二分的每一档都会自动把它带进日志，无需手动跑。
+需要时可手动运行该命令；MELT 不会自动把记录倾倒进日志。
 
 ## 名单维护
 
@@ -703,9 +451,8 @@ Windows 7 SP1（要带 SHA-2 补丁）可以直接用。Windows 10 / 11 这类�
 Defender 的实时保护（病毒和威胁防护里）。
 
 **启动修复报 `BadPatch` / "A patch is preventing the system from starting"？**
-这是启动修复对「补丁状态不完整 / 注册表被离线改过一半」的诊断签名，它的修复动作通常是
-**系统还原**。
-我们的 melt 恰好就是一次离线改注册表，因此要保证 **改得"整"**：
+启动修复可能提示补丁状态或注册表不完整。MELT 不会读回确认写入结果；请使用外部备份
+或虚拟机快照恢复，并在恢复环境中独立检查磁盘与 SYSTEM hive。
 
 **`--selftest-raw` 报 `FAIL uncached FS read-back mismatch at byte 0: 0xA5`？**
 先分清那条读回走的是哪条路：
@@ -727,45 +474,18 @@ release 目录里没有它们，运行时用的也不是它们（运行时只用
 `WinDisk_x64.sys` / `kdu.exe` / `drv64.dll` / `targets.txt` / `tools`）。源码树不在时
 只报这一行，而不是刷 6 条"缺失"故障。
 
-**`--melt` 跑完重启后进不去系统（`0xC0000225` = INACCESSIBLE_BOOT_DEVICE）？**
-先分清是 **哪一环**出的问题 —— 症状一样，责任方完全不同。按可能性排序：
-
-1. **磁盘上那份 hive 没落对**（最该先排除）。第 8 步的读回校验会直接回答：
-    * 报 `the hive ntfs-3g reads back differs from the export at byte N` →
-      写到位了但不是我们的内容；
-    * 报 `the base block on disk is not a clean, checksum-valid hive` →
-      内核会当它脏，于是去
-      尝试重放日志；日志我们没动过，但对我们这份新 hive 也不可应用 → 系统 hive
-      加载失败；
-    * 报 `ntfs-3g reads back the exact hive we wrote, and its base block is clean and
-     checksum-valid` → hive 这一环是干净的，去下面找原因。若守卫更早就报
-      `ntfs-3g does not see a hive here: first bytes are ...`，那说明连写都没写（安全中止）。
-2. **基线（被冻结保护的那份）与当前状态不一致**。冻结点之后的改动（ **新建的文件**
-   尤其）存在于还原软件的增量区里，而我们的裸写只把当前 hive
-   写进了基线：于是注册表引用的某个文件在基线磁盘上 **并不存在**
-   。若它是启动链上的（BOOT_START 驱动之类），症状正是 0xC0000225。这类失败与
-   hive/日志无关，读回校验会显示一切正常。
-   验证办法：别修 hive，直接按还原产品自己的流程解除保护/提交增量后再启动一次做对照。
-3. **摘掉的过滤项里有启动必需的**。代码只删命中名单的项、非空结果绝不整值删除（
-   `partmgr`/`kbdclass`/`mouclass` 这类系统自身项会保留），`--selftest-registry`
-   就是验证这条写入路径的。若怀疑，用 `--dry-run` 看它 **打算**删什么（只读探测，不写）。
-4. **还原软件有启动期组件**（MBR/引导扇区上另装一层）。这种情况下它在 Windows
-   之前就把基线改回去了，hive 与日志都无能为力。（常见例子: Rollback RX
-   Pro，但是这个东西的支持还需要我多实验看看，目前请不要用）
+**`--melt` 跑完重启后进不去系统？**
+写入未正确落盘、基线与运行中系统不一致、被移除的过滤项为启动所需，或其他启动组件
+受影响，都可能导致启动失败。MELT 不做写后读回，日志中的写入完成不证明 hive 完整。
+请在恢复环境中检查磁盘、hive 与启动配置，必要时使用外部备份或虚拟机快照恢复。
 
 **HKCU 的 hive 导出报 `1314`？**
 `RegSaveKeyEx` 需要 `SE_BACKUP_NAME`，即便导出的是自己账户的 hive —— 所以
 `--selftest-hive`也要提权（这也是为什么它不能在普通命令行里跑）。
 
-**重启后没看到磁盘检查 / 起不来（`0xC0000225`）？**
-先看日志里这几行：`the system volume is marked dirty`、
-`base block on disk: ... clean=yes checksumOk=yes`。
-
-* 置标记 **成功 + 读回校验通过**，却仍起不来 → hive 这一环是干净的，问题多半在
-  **基线**：
-  冻结点之后新建的文件只存在于还原软件的增量区，我们把当前 hive 写进基线后，注册表引用的
-  某个文件在基线上并不存在（若是启动链上的驱动，症状正是"需要的设备不可访问"）。对于这类
-  bootkit 建议先排查一下。一个白板 Windows 是什么样的，随便问一个ai就知道；请务必记得你在当前会话装了啥软件。
+**重启后没看到磁盘检查或系统起不来？**
+不要仅凭是否出现磁盘检查判断写入结果。请在恢复环境中检查卷和启动所需文件；冻结点之后
+新增的文件也可能只存在于还原软件的增量区，未出现在裸盘基线中。
 
 **没有交互界面了？**
 CLI 只做命令行工具：每条子命令跑完打印报告就退出，不依赖任何终端能力 —— Windows 7
@@ -796,9 +516,8 @@ MSYS2 里是 `pacman -S mingw-w64-x86_64-gcc`，或者用 `MINGW_ROOT` 指向别
 ## 免责声明
 
 涉及内核驱动加载与裸盘写入，误用可导致数据损坏或系统无法启动。仅在你有权操作的机器与磁盘上
-使用。第 8
-步之后一旦开始写入就没有回滚路径：出错时程序会中止并报出"系统状态未知"，然后提示
-你自行重启（本工具不触发任何复位）。
+使用。MELT 不做写后读回，也没有自动恢复机制；写入出错后系统状态可能未知。
+操作前请自行准备外部备份或虚拟机快照。程序不会自动复位。
 
 ## 后记
 
